@@ -1,0 +1,46 @@
+# Constantes partagées entre couches. La couche app est appliquée avant la base
+# (ordre de l'énoncé) : elle ne peut pas lire les sorties de la couche database,
+# donc les deux lisent leurs valeurs communes ici.
+
+locals {
+  database_namespace = "db"
+  database_release   = "cockroachdb"
+}
+
+output "app_namespace" {
+  value = "todolist"
+}
+
+output "database_namespace" {
+  value = local.database_namespace
+}
+
+output "database_release" {
+  value = local.database_release
+}
+
+# Service créé par l'opérateur CockroachDB : "<release>-public".
+output "database_host" {
+  value = "${local.database_release}-public.${local.database_namespace}.svc.cluster.local"
+}
+
+output "database_port" {
+  value = 26257
+}
+
+output "database_name" {
+  value = "tpkubernetes"
+}
+
+output "app_database_user" {
+  value = "todolist"
+}
+
+output "vault_admin_database_user" {
+  value = "vault_admin"
+}
+
+# Doit correspondre au label topology.kubernetes.io/region posé par `make up`.
+output "cockroachdb_region" {
+  value = "minikube"
+}

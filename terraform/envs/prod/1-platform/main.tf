@@ -33,7 +33,12 @@ provider "helm" {
   }
 }
 
+module "settings" {
+  source = "../../../modules/settings"
+}
+
 module "platform" {
-  source      = "../../../modules/platform"
-  environment = "prod"
+  source             = "../../../modules/platform"
+  environment        = "prod"
+  cockroachdb_region = module.settings.cockroachdb_region
 }

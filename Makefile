@@ -14,12 +14,13 @@ PROFILE := exam-$(ENV)
 export KUBECONFIG := $(HOME)/.kube/exam-$(ENV).yaml
 # Clé age de l'environnement : celle de dev ne déchiffre pas les secrets de prod.
 export SOPS_AGE_KEY_FILE := $(HOME)/.config/sops/age/exam-$(ENV).agekey
-# Les 8 dossiers Terraform partagent les mêmes providers : un seul téléchargement.
+# Les dossiers Terraform partagent les mêmes providers : un seul téléchargement.
 export TF_PLUGIN_CACHE_DIR := $(HOME)/.terraform.d/plugin-cache
 
 TF_ENV_DIR := terraform/envs/$(ENV)
-# Ordre imposé : les CRD et Vault doivent exister avant les couches qui s'en servent.
-LAYERS := 1-platform 2-app 3-vault 4-tls
+# Ordre de l'énoncé (application avant base), puis les CRD et Vault avant les
+# couches qui s'en servent.
+LAYERS := 1-platform 2-app 3-database 4-vault 5-tls
 # La prod exige de relire le plan avant chaque apply.
 TF_APPLY_FLAGS := $(if $(filter dev,$(ENV)),-auto-approve)
 
@@ -44,8 +45,10 @@ FRONTEND_IMAGE := exam-kubernetes-frontend
 # prendre celle chargée dans minikube.
 APP_CHANGES := $(shell git status --porcelain -- backend frontend)
 TAG := $(shell git log -1 --format=%h -- backend frontend)$(if $(APP_CHANGES),-dirty)
+# Terraform déploie le tag construit et chargé par ce Makefile, jamais un autre.
+export TF_VAR_image_tag := $(TAG)
 
-.PHONY: help up stop delete status images load tf-init tf-validate deploy
+.PHONY: help up stop delete status images load tf-init tf-validate deploy apply init-db
 
 help:
 	@echo "Environnement : ENV=dev (défaut) ou ENV=prod   ->  cluster $(PROFILE)"
@@ -58,6 +61,8 @@ help:
 	@echo "  make tf-init      terraform init des couches ($(LAYERS))"
 	@echo "  make tf-validate  validation Terraform, sans cluster"
 	@echo "  make deploy       applique les couches dans l'ordre (prod : plan relu)"
+	@echo "  make apply LAYER=2-app   applique une seule couche"
+	@echo "  make init-db      crée la table items (resources/init_db.py)"
 
 up:
 	minikube start -p $(PROFILE) \
@@ -133,3 +138,15 @@ deploy: tf-init
 		echo "== $(ENV)/$$layer"; \
 		terraform -chdir=$(TF_ENV_DIR)/$$layer apply $(TF_APPLY_FLAGS) || exit 1; \
 	done
+
+apply:
+	@test -n "$(LAYER)" || { echo "LAYER requis, par exemple : make apply LAYER=2-app"; exit 1; }
+	terraform -chdir=$(TF_ENV_DIR)/$(LAYER) init -input=false >/dev/null
+	terraform -chdir=$(TF_ENV_DIR)/$(LAYER) apply $(TF_APPLY_FLAGS)
+
+# Étape 9 de l'énoncé : init_db.py n'est pas dans l'image, on le copie dans un
+# pod backend qui a déjà les variables DB_* et PGSSLMODE.
+init-db:
+	@pod=$$($(KUBECTL) -n todolist get pod -l app=backend -o jsonpath='{.items[0].metadata.name}') \
+		&& $(KUBECTL) cp resources/init_db.py todolist/$$pod:/tmp/init_db.py \
+		&& $(KUBECTL) -n todolist exec $$pod -- python3 /tmp/init_db.py

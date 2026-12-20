@@ -1,0 +1,6 @@
+CREATE DATABASE IF NOT EXISTS ${database_name};
+ALTER DATABASE ${database_name} SET serial_normalization = 'sql_sequence';
+CREATE USER IF NOT EXISTS ${app_user} WITH PASSWORD '${app_password}';
+GRANT ALL ON DATABASE ${database_name} TO ${app_user};
+CREATE USER IF NOT EXISTS ${vault_admin_user} WITH PASSWORD '${vault_admin_password}';
+GRANT admin TO ${vault_admin_user};

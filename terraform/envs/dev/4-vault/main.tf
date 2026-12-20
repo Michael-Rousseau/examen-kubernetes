@@ -5,12 +5,13 @@ terraform {
     config_path    = "~/.kube/exam-dev.yaml"
     config_context = "exam-dev"
     namespace      = "kube-system"
-    secret_suffix  = "4-tls"
+    secret_suffix  = "4-vault"
   }
 
   required_providers {
-    kubectl    = { source = "alekc/kubectl", version = "~> 3.0" }
     kubernetes = { source = "hashicorp/kubernetes", version = "~> 3.6" }
+    sops       = { source = "carlpett/sops", version = "~> 1.4" }
+    vault      = { source = "hashicorp/vault", version = "~> 5.14" }
   }
 }
 
@@ -24,13 +25,14 @@ provider "kubernetes" {
   config_context = local.context
 }
 
-provider "kubectl" {
-  config_path      = local.kubeconfig
-  config_context   = local.context
-  load_config_file = true
+# Joint via le port-forward ouvert par `make deploy`. Port distinct de la prod
+# (8201) pour qu'un port-forward oublié ne puisse pas viser l'autre environnement.
+# Le token vient de VAULT_TOKEN.
+provider "vault" {
+  address = "http://127.0.0.1:8200"
 }
 
-module "tls" {
-  source      = "../../../modules/tls"
+module "vault" {
+  source      = "../../../modules/vault"
   environment = "dev"
 }

@@ -5,7 +5,7 @@ terraform {
     config_path    = "~/.kube/exam-prod.yaml"
     config_context = "exam-prod"
     namespace      = "kube-system"
-    secret_suffix  = "3-vault"
+    secret_suffix  = "4-vault"
   }
 
   required_providers {

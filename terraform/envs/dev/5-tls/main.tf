@@ -2,10 +2,10 @@ terraform {
   required_version = ">= 1.10"
 
   backend "kubernetes" {
-    config_path    = "~/.kube/exam-prod.yaml"
-    config_context = "exam-prod"
+    config_path    = "~/.kube/exam-dev.yaml"
+    config_context = "exam-dev"
     namespace      = "kube-system"
-    secret_suffix  = "4-tls"
+    secret_suffix  = "5-tls"
   }
 
   required_providers {
@@ -15,8 +15,8 @@ terraform {
 }
 
 locals {
-  kubeconfig = pathexpand("~/.kube/exam-prod.yaml")
-  context    = "exam-prod"
+  kubeconfig = pathexpand("~/.kube/exam-dev.yaml")
+  context    = "exam-dev"
 }
 
 provider "kubernetes" {
@@ -32,5 +32,5 @@ provider "kubectl" {
 
 module "tls" {
   source      = "../../../modules/tls"
-  environment = "prod"
+  environment = "dev"
 }
