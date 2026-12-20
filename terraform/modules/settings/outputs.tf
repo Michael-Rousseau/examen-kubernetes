@@ -68,3 +68,25 @@ output "vault_release" {
 output "app_service_account" {
   value = "todolist-app"
 }
+
+output "tls_host" {
+  value = "app.localhost"
+}
+
+output "ingress_class" {
+  value = "nginx"
+}
+
+# Release cert-manager : le chart crée le ServiceAccount "cert-manager", qui
+# demande les jetons du ServiceAccount vault-issuer pour s'authentifier à Vault.
+output "cert_manager_namespace" {
+  value = "cert-manager"
+}
+
+output "cert_manager_release" {
+  value = "cert-manager"
+}
+
+output "vault_issuer_service_account" {
+  value = "vault-issuer"
+}

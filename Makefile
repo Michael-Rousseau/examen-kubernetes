@@ -67,7 +67,7 @@ help:
 	@echo "  make tf-init      terraform init des couches ($(LAYERS))"
 	@echo "  make tf-validate  validation Terraform, sans cluster"
 	@echo "  make deploy       applique les couches dans l'ordre (prod : plan relu)"
-	@echo "  make apply LAYER=2-app   applique une seule couche"
+	@echo "  make apply LAYER=2-app   applique une seule couche (TF_ARGS='-var …' en plus)"
 	@echo "  make init-db      crée la table items (resources/init_db.py)"
 	@echo "  make traffic      trafic varié pendant DURATION s (défaut $(DURATION))"
 
@@ -153,7 +153,7 @@ deploy: tf-init
 apply:
 	@test -n "$(LAYER)" || { echo "LAYER requis, par exemple : make apply LAYER=2-app"; exit 1; }
 	terraform -chdir=$(TF_ENV_DIR)/$(LAYER) init -input=false >/dev/null
-	$(if $(filter $(VAULT_LAYER),$(LAYER)),$(WITH_VAULT)) terraform -chdir=$(TF_ENV_DIR)/$(LAYER) apply $(TF_APPLY_FLAGS)
+	$(if $(filter $(VAULT_LAYER),$(LAYER)),$(WITH_VAULT)) terraform -chdir=$(TF_ENV_DIR)/$(LAYER) apply $(TF_APPLY_FLAGS) $(TF_ARGS)
 
 # Étape 9 de l'énoncé : init_db.py n'est pas dans l'image, on le copie dans un
 # pod backend qui a déjà les variables DB_* et PGSSLMODE.

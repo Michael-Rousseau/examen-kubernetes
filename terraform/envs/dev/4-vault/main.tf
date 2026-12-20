@@ -41,15 +41,17 @@ module "settings" {
 }
 
 module "vault" {
-  source                = "../../../modules/vault"
-  environment           = "dev"
-  vault_namespace       = module.settings.vault_namespace
-  vault_service_account = module.settings.vault_release
-  app_namespace         = module.settings.app_namespace
-  app_service_account   = module.settings.app_service_account
-  database_host         = module.settings.database_host
-  database_port         = module.settings.database_port
-  database_name         = module.settings.database_name
-  vault_admin_user      = module.settings.vault_admin_database_user
-  vault_admin_password  = data.sops_file.database.data["vault_admin_password"]
+  source                       = "../../../modules/vault"
+  environment                  = "dev"
+  vault_namespace              = module.settings.vault_namespace
+  vault_service_account        = module.settings.vault_release
+  app_namespace                = module.settings.app_namespace
+  app_service_account          = module.settings.app_service_account
+  database_host                = module.settings.database_host
+  database_port                = module.settings.database_port
+  database_name                = module.settings.database_name
+  vault_admin_user             = module.settings.vault_admin_database_user
+  vault_admin_password         = data.sops_file.database.data["vault_admin_password"]
+  tls_host                     = module.settings.tls_host
+  vault_issuer_service_account = module.settings.vault_issuer_service_account
 }

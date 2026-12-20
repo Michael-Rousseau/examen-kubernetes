@@ -32,3 +32,18 @@ variable "vault_release" {
   description = "Nom de la release Vault (service et ServiceAccount du même nom)."
   type        = string
 }
+
+variable "cert_manager_namespace" {
+  description = "Namespace de cert-manager."
+  type        = string
+}
+
+variable "cert_manager_release" {
+  description = "Nom de la release cert-manager (et de son ServiceAccount)."
+  type        = string
+}
+
+variable "ingress_class" {
+  description = "Nom de l'IngressClass créée par le contrôleur."
+  type        = string
+}

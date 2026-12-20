@@ -53,3 +53,13 @@ variable "vault_admin_password" {
   type        = string
   sensitive   = true
 }
+
+variable "tls_host" {
+  description = "Seul nom pour lequel la PKI émet des certificats."
+  type        = string
+}
+
+variable "vault_issuer_service_account" {
+  description = "ServiceAccount dont cert-manager présente le jeton à Vault."
+  type        = string
+}

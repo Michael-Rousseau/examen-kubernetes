@@ -54,3 +54,51 @@ resource "helm_release" "vault" {
     ui       = { enabled = true }
   })]
 }
+
+resource "helm_release" "cert_manager" {
+  name             = var.cert_manager_release
+  namespace        = var.cert_manager_namespace
+  create_namespace = true
+  repository       = "https://charts.jetstack.io"
+  chart            = "cert-manager"
+  version          = "v1.22.0"
+
+  values = [yamlencode({
+    # Les CRD (Issuer, Certificate...) sont installées avec le chart et
+    # conservées à sa désinstallation (crds.keep, valeur par défaut) pour ne
+    # pas supprimer en cascade les certificats existants.
+    crds = { enabled = true }
+  })]
+}
+
+# Projet archivé en mars 2026 (dernière version 1.15.1, plus de correctifs de
+# sécurité). Gardé parce que l'énoncé l'impose (IngressClass nginx,
+# namespace ingress-nginx) ; en production : Gateway API ou un contrôleur
+# maintenu.
+resource "helm_release" "ingress_nginx" {
+  name             = "ingress-nginx"
+  namespace        = "ingress-nginx"
+  create_namespace = true
+  repository       = "https://kubernetes.github.io/ingress-nginx"
+  chart            = "ingress-nginx"
+  version          = "4.15.1"
+  # Helm attendrait une IP externe pour le Service LoadBalancer, que minikube
+  # n'attribue qu'avec `minikube tunnel` lancé : l'installation échouerait par
+  # timeout, et le job post-installation qui injecte la CA du webhook
+  # d'admission ne tournerait jamais (tout Ingress serait alors refusé).
+  wait = false
+
+  values = [yamlencode({
+    controller = {
+      ingressClassResource = { name = var.ingress_class }
+      # Service LoadBalancer : `minikube tunnel` lui attribue 127.0.0.1. Ports
+      # 8080/8443 plutôt que 80/443 : sur macOS, le tunnel exige sudo pour un
+      # port inférieur à 1024, et on n'a pas les droits administrateur sur la
+      # machine. L'application est donc sur https://app.localhost:8443.
+      service = {
+        type  = "LoadBalancer"
+        ports = { http = 8080, https = 8443 }
+      }
+    }
+  })]
+}

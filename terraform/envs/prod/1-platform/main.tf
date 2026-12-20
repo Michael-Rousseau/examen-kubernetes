@@ -38,11 +38,14 @@ module "settings" {
 }
 
 module "platform" {
-  source               = "../../../modules/platform"
-  environment          = "prod"
-  cockroachdb_region   = module.settings.cockroachdb_region
-  prometheus_release   = module.settings.prometheus_release
-  monitoring_namespace = module.settings.monitoring_namespace
-  vault_namespace      = module.settings.vault_namespace
-  vault_release        = module.settings.vault_release
+  source                 = "../../../modules/platform"
+  environment            = "prod"
+  cockroachdb_region     = module.settings.cockroachdb_region
+  prometheus_release     = module.settings.prometheus_release
+  monitoring_namespace   = module.settings.monitoring_namespace
+  vault_namespace        = module.settings.vault_namespace
+  vault_release          = module.settings.vault_release
+  cert_manager_namespace = module.settings.cert_manager_namespace
+  cert_manager_release   = module.settings.cert_manager_release
+  ingress_class          = module.settings.ingress_class
 }
