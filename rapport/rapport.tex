@@ -1,0 +1,590 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{fontspec}
+\usepackage[french]{babel}
+\frenchsetup{AutoSpacePunctuation=false}
+\usepackage[margin=2cm]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,arrows.meta,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+
+\graphicspath{{../docs/captures/}}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{2em}
+
+\definecolor{codebg}{HTML}{F5F5F5}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{gray!40},
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, upquote=true
+}
+
+% \capture{fichier}{légende}
+\newcommand{\capture}[2]{%
+  \begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.42\textheight,keepaspectratio]{#1}
+    \caption{#2}
+  \end{figure}}
+
+\newcommand{\cmd}[1]{\texttt{#1}}
+
+\title{Examen Kubernetes\\[4pt]\large Déploiement d'une application fullstack sur Kubernetes,\\ entièrement décrit en Terraform}
+\author{Michael Rousseau\\ EPITA ING3 -- DevOps}
+\date{Décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+L'application (backend FastAPI, frontend React servi par nginx) est déployée sur deux clusters
+minikube isolés, \cmd{exam-dev} et \cmd{exam-prod}, à partir d'un seul code Terraform.
+Toutes les phases de l'énoncé sont réalisées, ainsi que tous les bonus : déploiement en
+Terraform, secrets chiffrés avec SOPS et age, base CockroachDB via son opérateur (CRD), authentification
+Kubernetes dans Vault et PKI Vault comme émetteur de cert-manager. Le rapport décrit
+l'architecture, chaque décision technique, les CRD utilisées, les limites de minikube
+rencontrées et les écarts avec l'énoncé, avec leur justification. Le code source est dans le
+dépôt Git ; les captures d'écran proviennent de l'environnement \cmd{exam-dev}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Architecture finale}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, minimum width=26mm, minimum height=9mm, fill=white},
+  ns/.style={draw, densely dashed, rounded corners=4pt, inner sep=2.5mm, fill=gray!6},
+  nslabel/.style={font=\scriptsize\bfseries, text=gray!70!black},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lab/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+
+  \node[box] (user)     at (-0.6,0)      {Navigateur\\\scriptsize app.localhost:8443};
+  \node[box] (ingress)  at (3.6,0)    {ingress-nginx\\\scriptsize TLS (cert. Vault)};
+  \node[box] (frontend) at (7.6,1.2)  {frontend\\\scriptsize nginx + React};
+  \node[box] (backend)  at (7.6,-1.2) {backend\\\scriptsize FastAPI};
+  \node[box] (crdb)     at (11.8,-1.2){CockroachDB\\\scriptsize 3 nœuds (CRD)};
+  \node[box] (vault)    at (11.8,2.2) {Vault (dev)\\\scriptsize database, PKI, auth k8s};
+  \node[box] (certman)  at (3.6,2.8)  {cert-manager\\\scriptsize Issuers};
+  \node[box] (prom)     at (7.6,-4.2) {Prometheus\\\scriptsize + Grafana};
+  \node[box] (fluent)   at (3.6,-4.2) {Fluent Bit\\\scriptsize DaemonSet};
+  \node[box] (os)       at (0,-4.2)   {OpenSearch};
+  \node[box] (osd)      at (0,-6.2)   {OpenSearch\\\scriptsize Dashboards};
+
+  \begin{scope}[on background layer]
+    \node[ns, fit=(frontend)(backend)] (todolist) {};
+    \node[ns, fit=(crdb)] (db) {};
+    \node[ns, fit=(vault)] (vaultns) {};
+    \node[ns, fit=(certman)] (cmns) {};
+    \node[ns, fit=(ingress)] (ingns) {};
+    \node[ns, fit=(prom)] (monns) {};
+    \node[ns, fit=(fluent)(os)(osd)] (logns) {};
+  \end{scope}
+  \node[nslabel, anchor=south west] at (todolist.north west) {todolist};
+  \node[nslabel, anchor=south west] at (db.north west) {db};
+  \node[nslabel, anchor=south west] at (vaultns.north west) {vault};
+  \node[nslabel, anchor=south west] at (cmns.north west) {cert-manager};
+  \node[nslabel, anchor=south west] at (ingns.north west) {ingress-nginx};
+  \node[nslabel, anchor=south west] at (monns.north west) {monitoring};
+  \node[nslabel, anchor=south west] at (logns.north west) {logging};
+
+  \draw[arr] (user) -- node[lab, above] {HTTPS} (ingress);
+  \draw[arr] (ingress) -- node[lab, sloped, above] {/} (frontend);
+  \draw[arr] (ingress) -- node[lab, sloped, below] {/api} (backend);
+  \draw[arr] (frontend) -- node[lab, right] {/health, /ready} (backend);
+  \draw[arr] (backend) -- node[lab, above] {SQL / TLS} (crdb);
+  \draw[arr] (vault) -- node[lab, right, align=left] {rôles\\dynamiques} (crdb);
+  \draw[arr] (certman) -- node[lab, above] {PKI, auth k8s} (vault);
+  \draw[arr, densely dashed] (certman) -- node[lab, right] {secret TLS} (ingress);
+  \draw[arr] (prom) -- node[lab, right] {/metrics} (backend);
+  \draw[arr] (fluent) -- (os);
+  \draw[arr] (osd) -- (os);
+  \draw[arr, densely dashed] (fluent.north) -- node[lab, sloped, above] {logs des pods} (backend.south west);
+\end{tikzpicture}
+\caption{Architecture déployée sur chaque cluster (un rectangle pointillé = un namespace)}
+\end{figure}
+
+Chaque environnement est un cluster minikube de trois nœuds. Le tableau~\ref{tab:composants}
+donne les versions déployées ; elles sont figées dans le code (charts Helm, providers Terraform
+via \cmd{.terraform.lock.hcl}, images applicatives par commit).
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+Composant & Version & Rôle \\
+\midrule
+minikube / Kubernetes & 1.39.0 / v1.37.0 & 3 nœuds de 5 Go et 3 CPU, runtime Docker \\
+Terraform & 1.14 & providers kubernetes 3.6, helm 3.3, kubectl (alekc) 3.0, vault 5.14, sops 1.4 \\
+Opérateur CockroachDB & chart 1.2.0 & gère les CRD \cmd{CrdbCluster} et \cmd{CrdbNode} \\
+CockroachDB & v26.4.3 (chart 26.4.4) & base \cmd{tpkubernetes}, 3 nœuds, TLS \\
+kube-prometheus-stack & 96.9.1 & Prometheus Operator, Prometheus, Alertmanager, Grafana \\
+Vault & 2.2.2 (chart 0.35.0) & mode dev ; moteurs database, kubernetes, pki \\
+cert-manager & v1.22.0 & Issuers auto-signé et Vault \\
+ingress-nginx & 1.15.1 (chart 4.15.1) & contrôleur Ingress, IngressClass \cmd{nginx} \\
+OpenSearch / Dashboards & 3.10 & stockage et consultation des logs \\
+Fluent Bit & 5.2.2 (chart 0.59.1) & collecte des logs des pods \\
+\bottomrule
+\end{tabularx}
+\caption{Composants et versions}
+\label{tab:composants}
+\end{table}
+
+%=====================================================================
+\section{Organisation : environnements, Terraform et secrets}
+
+\subsection{Deux environnements isolés}
+
+La séparation dev/prod se fait par \emph{cluster}, pas par namespace : l'énoncé impose les
+namespaces \cmd{todolist} et \cmd{db}, et le backend crée ses pods de test dans
+\cmd{todolist} en dur. Chaque environnement a donc son profil minikube (\cmd{exam-dev},
+\cmd{exam-prod}) et son propre kubeconfig (\cmd{\textasciitilde/.kube/exam-<env>.yaml}).
+Le kubeconfig par défaut de la machine, qui pointe vers d'autres clusters, n'est jamais lu :
+le \cmd{Makefile}, \cmd{scripts/use-env.sh} et \cmd{scripts/k} fixent explicitement le
+fichier et le contexte.
+
+Ce qui distingue la prod de la dev :
+\begin{itemize}
+  \item elle ne reçoit que des images construites depuis un commit (tag = commit du code
+        applicatif, un tag \cmd{-dirty} est refusé par \cmd{make load}) ;
+  \item chaque \cmd{terraform apply} y exige la relecture du plan (pas d'\cmd{-auto-approve}) ;
+  \item \cmd{make delete ENV=prod} exige \cmd{CONFIRM=exam-prod} ;
+  \item le backend et le frontend y ont deux réplicas, un seul en dev ;
+  \item ses secrets sont chiffrés avec une clé age distincte, et Vault y écoute sur un autre
+        port local (8201 au lieu de 8200).
+\end{itemize}
+
+Les images ne sont jamais taguées \cmd{latest} : avec ce tag, Kubernetes force
+\cmd{imagePullPolicy: Always} et chercherait l'image sur Docker Hub au lieu d'utiliser celle
+chargée dans minikube.
+
+\capture{00-environnements}{Les deux clusters, configurés à l'identique}
+
+\subsection{Terraform : modules communs et couches}
+
+Tout le déploiement est décrit en Terraform (bonus). Des modules communs
+(\cmd{terraform/modules/}) sont appelés par des dossiers de lancement minces, un par
+environnement et par couche (\path{terraform/envs/<env>/<couche>/}), chacun câblé sur son
+cluster. Le déploiement est découpé en cinq couches appliquées dans l'ordre :
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+Couche & Contenu \\
+\midrule
+\cmd{1-platform} & charts Helm : opérateur CockroachDB, kube-prometheus-stack, Vault, cert-manager, ingress-nginx, OpenSearch, Dashboards, Fluent Bit \\
+\cmd{2-app} & namespace \cmd{todolist}, ServiceAccount et RBAC, ConfigMaps, Secret, Deployments, Services, ServiceMonitor, PrometheusRule, dashboard \\
+\cmd{3-database} & namespace \cmd{db}, Secret de la base, cluster CockroachDB \\
+\cmd{4-vault} & configuration de Vault : moteurs database, kubernetes et pki, authentification Kubernetes, audit \\
+\cmd{5-tls} & Issuers, Certificates, Ingress \\
+\bottomrule
+\end{tabularx}
+\caption{Les couches Terraform}
+\end{table}
+
+Ce découpage est imposé par deux contraintes : le provider Vault se connecte à Vault dès le
+\cmd{plan}, il faut donc que Vault existe ; et une ressource personnalisée (ServiceMonitor,
+Certificate\ldots) dépend d'une CRD installée par un chart. L'ordre suit aussi celui de
+l'énoncé : l'application est déployée avant la base, ce qui permet d'observer le
+\cmd{/ready} en 503. Un module \cmd{settings} centralise les constantes partagées (noms,
+namespaces, FQDN de la base), puisque la couche \cmd{2-app} ne peut pas lire les sorties
+d'une couche appliquée après elle.
+
+Choix d'écriture des ressources :
+\begin{itemize}
+  \item objets standards (Deployment, Service, Secret, RBAC, Ingress) : ressources natives
+        \path{kubernetes_*_v1}, le bonus demandant un déploiement Terraform \og au lieu de
+        manifests YAML bruts\fg{} ;
+  \item ressources personnalisées : \cmd{kubectl\_manifest} (provider \cmd{alekc/kubectl}),
+        qui ne vérifie pas l'existence de la CRD au \cmd{plan}, contrairement à
+        \cmd{kubernetes\_manifest} ;
+  \item composants tiers : \cmd{helm\_release}, avec version de chart figée.
+\end{itemize}
+
+L'état Terraform est stocké dans le cluster qu'il décrit (backend \cmd{kubernetes}, un Secret
+par couche dans \cmd{kube-system}, avec verrou). Il disparaît avec le cluster, n'est jamais
+écrit sur le disque ni dans Git, alors qu'il contient des secrets déchiffrés. En entreprise,
+on utiliserait plutôt un backend distant chiffré (S3, GCS) avec verrou.
+
+\subsection{Secrets chiffrés avec SOPS et age (bonus)}
+
+Les mots de passe de la base (utilisateur applicatif et utilisateur de Vault) sont générés
+aléatoirement, différents par environnement, et écrits directement chiffrés dans
+\path{terraform/envs/<env>/secrets/database.enc.yaml} : ils n'existent jamais en clair sur le
+disque. \cmd{.sops.yaml} associe chaque environnement à sa propre clé age : la clé de dev ne
+déchiffre pas les secrets de prod. Le provider Terraform \cmd{carlpett/sops} les déchiffre à
+l'\cmd{apply}.
+
+Les clés privées sont hors du dépôt (\cmd{\textasciitilde/.config/sops/age/exam-<env>.agekey}) et
+sont transmises au correcteur à part. Ce sont des clés X25519 classiques : age 1.4 génère par
+défaut des clés post-quantiques, qu'une version plus ancienne de sops ne saurait pas lire.
+
+%=====================================================================
+\section{Phase 1 -- Kubernetes Core}
+
+\subsection{Application}
+
+\begin{itemize}
+  \item \textbf{Namespace} \cmd{todolist}, Deployments \cmd{backend} et \cmd{frontend},
+        Services ClusterIP. Le port du Service backend s'appelle \cmd{http} (utilisé par le
+        ServiceMonitor).
+  \item \textbf{Sondes} : liveness sur \cmd{/health}, readiness sur \cmd{/ready} (délai de 3~s,
+        car chaque appel ouvre une connexion TLS à la base). Le frontend a aussi des sondes,
+        sur \cmd{/} et non \cmd{/health}, que nginx relaie au backend.
+  \item \textbf{Ressources} : requests et limits de l'énoncé pour les deux conteneurs.
+  \item \textbf{Configuration} : ConfigMap pour \cmd{APP\_NAME}, \cmd{APP\_VERSION} (le
+        commit de l'image), \cmd{DB\_HOST} (FQDN), \cmd{DB\_PORT}, \cmd{DB\_NAME} ; Secret pour
+        \cmd{DB\_USER} et \cmd{DB\_PASSWORD}. Une annotation contenant le hash de la
+        configuration redémarre les pods quand elle change (\cmd{envFrom} ne relit pas une
+        ConfigMap modifiée).
+  \item \textbf{Deux variables ajoutées au backend} : \cmd{PGSSLMODE=require}, car CockroachDB
+        n'accepte l'authentification par mot de passe qu'en TLS (psycopg2 s'appuie sur libpq, qui
+        lit cette variable : aucune modification du code) ; \cmd{PYTHONUNBUFFERED=1}, sans quoi
+        Python bufferise la sortie standard hors terminal et les \cmd{print()} de
+        l'application n'apparaissent jamais dans les logs.
+  \item \textbf{ServiceAccount et RBAC} : ServiceAccount \cmd{todolist-app} associé aux deux
+        Deployments, Role n'accordant que \cmd{create} sur \cmd{pods}. Le frontend ne monte
+        pas de jeton, car il n'appelle jamais l'API Kubernetes.
+\end{itemize}
+
+Le backend est déployé avant la base, comme dans l'énoncé : il démarre, sa sonde de liveness
+passe, mais \cmd{/ready} répond 503 et le pod n'est pas prêt.
+
+\capture{p1-01-backend-non-pret}{Avant la base : backend démarré mais non prêt}
+\capture{p1-02-ready-503}{\cmd{/ready} répond 503 tant que la base n'existe pas}
+\capture{p1-03-logs-backend-sans-base}{Logs du backend : erreur DNS vers la base, \cmd{/health} en 200, \cmd{/ready} en 503}
+
+\subsection{Choix de la base : CockroachDB (bonus)}
+
+CockroachDB est choisi plutôt que PostgreSQL pour le bonus, et parce qu'il apporte ce qu'une
+instance PostgreSQL seule n'a pas : les données sont répliquées sur trois nœuds, et la perte d'un
+nœud n'interrompt pas le service. Il parle le protocole PostgreSQL : le backend, son pilote
+psycopg2 et le plugin PostgreSQL de Vault fonctionnent sans modification. Un essai préalable a
+validé toute la chaîne (TLS, backend, Vault) avant de construire le reste dessus, avec PostgreSQL
+comme solution de repli.
+
+Le cluster est déclaré par le chart de l'opérateur officiel, qui crée la ressource
+\cmd{CrdbCluster} ; l'opérateur crée ensuite un \cmd{CrdbNode} et un pod par nœud.
+Points notables :
+\begin{itemize}
+  \item \textbf{Trois nœuds minikube.} L'opérateur impose une anti-affinité stricte (un pod
+        CockroachDB par nœud Kubernetes), non désactivable : trois nœuds CockroachDB exigent trois
+        nœuds Kubernetes.
+  \item \textbf{Stockage.} L'énoncé demande un PVC : avec un opérateur, les PVC sont générés à
+        partir du \cmd{volumeClaimTemplate} du \cmd{CrdbCluster}, un par nœud.
+  \item \textbf{Initialisation.} Le Secret \cmd{cockroachdb-credentials} contient le nom de la
+        base, l'utilisateur et le mot de passe, ainsi qu'un script SQL que l'opérateur exécute une
+        fois après l'initialisation (\cmd{postInitSQL}) : création de la base, de l'utilisateur
+        applicatif et de l'utilisateur dont Vault se sert.
+  \item \textbf{Identifiants compatibles avec JavaScript.} Dans CockroachDB, \cmd{SERIAL}
+        produit par défaut des identifiants 64 bits (\cmd{unique\_rowid()}), supérieurs à $2^{53}$ :
+        JavaScript les arrondit, et le frontend modifiait ou supprimait alors un identifiant
+        inexistant (404). Le script règle \cmd{serial\_normalization} = \cmd{'sql\_sequence'} sur la base
+        avant la création de la table : les identifiants redeviennent 1, 2, 3\ldots
+  \item \textbf{Licence.} Sans clé de licence, un cluster CockroachDB de plusieurs nœuds
+        fonctionne 7 jours avant d'être bridé (les clusters d'un seul nœud en sont exemptés). Un
+        déploiement neuf repart pour 7 jours ; une clé gratuite \og Enterprise Free\fg{} existe.
+\end{itemize}
+
+La table \cmd{items} est ensuite créée par \cmd{make init-db}, qui copie
+\cmd{resources/init\_db.py} dans un pod backend et l'exécute (étape~9 de l'énoncé).
+
+\capture{p1-07-cockroachdb-pods}{Trois pods CockroachDB, un par nœud}
+\capture{p1-08-cockroachdb-crd-pvc}{Ressources \cmd{CrdbCluster}, \cmd{CrdbNode} et PVC}
+\capture{p1-06-ready-200}{Une fois la base déployée, \cmd{/ready} répond 200 sans redémarrage du pod}
+\capture{p1-05-application-pod-test}{Application fonctionnelle, bouton \og Créer un pod de test\fg{} réussi}
+\capture{p1-10-pods-de-test}{Pods de test créés par le backend grâce à son ServiceAccount}
+\capture{p1-09-rbac-moindre-privilege}{Moindre privilège : le ServiceAccount peut créer des pods, ni les lister ni les supprimer}
+\capture{p1-04-vue-ensemble-pods}{Vue d'ensemble des pods (k9s)}
+
+%=====================================================================
+\section{Phase 2 -- Observabilité (Prometheus et Grafana)}
+
+kube-prometheus-stack est installé dans \cmd{monitoring} sous le nom de release
+\cmd{prometheus} : l'énoncé lit le mot de passe Grafana dans le Secret \cmd{prometheus-grafana},
+et Prometheus ne retient que les ServiceMonitor et PrometheusRule portant le label
+\cmd{release=prometheus}. Le chart génère un mot de passe Grafana aléatoire : aucun mot de passe
+n'est dans le dépôt.
+
+\begin{itemize}
+  \item \textbf{ServiceMonitor} : sélectionne le Service \cmd{backend} par son label, port
+        \cmd{http}, chemin \cmd{/metrics}, toutes les 15~s, avec les relabelings demandés
+        (\cmd{pod\_name} depuis \cmd{\_\_meta\_kubernetes\_pod\_name}, \cmd{namespace} depuis
+        \cmd{\_\_meta\_kubernetes\_namespace}).
+  \item \textbf{PrometheusRule} : les cinq règles de l'énoncé, avec le label \cmd{release} en plus.
+  \item \textbf{Dashboard} : le JSON fourni est provisionné automatiquement, sans import manuel,
+        par une ConfigMap labellisée \cmd{grafana\_dashboard=1} que le sidecar de Grafana charge.
+        Le dashboard ne référence aucune datasource, il utilise celle par défaut (Prometheus).
+  \item \textbf{Trafic} : \cmd{make traffic} génère depuis le cluster un trafic varié (CRUD,
+        404, erreurs 500 volontaires sur \cmd{/api/error}) pour alimenter le dashboard.
+\end{itemize}
+
+Les scrapes de l'ordonnanceur, du controller-manager et d'etcd sont désactivés : sous kubeadm,
+donc sous minikube, ces composants n'exposent leurs métriques que sur \cmd{127.0.0.1}, et leurs
+alertes \og Down\fg{} resteraient déclenchées en permanence. À noter aussi : un nouveau
+ServiceMonitor peut mettre jusqu'à 3 minutes à apparaître, le temps que le sidecar de
+rechargement de Prometheus détecte la nouvelle configuration.
+
+\capture{p2-01-servicemonitor-backend}{ServiceMonitor du backend découvert, avec les labels \cmd{pod\_name} et \cmd{namespace}}
+\capture{p2-02-metriques-prometheus}{Métriques du backend dans Prometheus}
+\capture{p2-03-dashboard-grafana}{Dashboard Grafana fourni, provisionné automatiquement}
+
+Pour voir les alertes se déclencher, le backend a été ramené à 0 réplica plutôt que supprimé :
+\cmd{BackendDown} se déclenche après 2 minutes, et \cmd{HighErrorRate} est aussi actif à ce
+moment-là (erreurs 500 générées sur \cmd{/api/error}). Le backend a ensuite été rétabli par
+\cmd{terraform apply}, qui a détecté la dérive (0 réplica au lieu de 1) et l'a corrigée.
+
+\capture{p2-04-regles-pending}{Les cinq règles du groupe \cmd{backend.rules}, \cmd{HighErrorRate} en attente}
+\capture{p2-05-alertes-firing}{\cmd{BackendDown} et \cmd{HighErrorRate} déclenchées}
+\capture{p2-06-consommation-ressources}{Consommation réelle des pods (metrics-server), à comparer aux requests et limits}
+
+%=====================================================================
+\section{Phase 3 -- Vault et mots de passe dynamiques}
+
+Vault est installé en mode dev, comme demandé : il démarre initialisé et descellé, avec le
+token root \cmd{root} et un stockage en mémoire. Toute sa configuration est donc dans Terraform
+(couche \cmd{4-vault}) : un redémarrage du pod efface tout, et \cmd{make apply LAYER=4-vault}
+la recrée. \cmd{scripts/with-vault.sh} ouvre un port-forward vers le Vault de l'environnement le
+temps d'une commande.
+
+\begin{itemize}
+  \item \textbf{Moteur database} : connexion à CockroachDB avec l'utilisateur \cmd{vault\_admin}
+        (rôle \cmd{admin}, créé par le script d'initialisation, car \cmd{root} s'authentifie par
+        certificat), avec \cmd{sslmode=require}. Aucune rotation du mot de passe : elle n'est pas
+        configurée et \cmd{rotate-root} n'est jamais appelé.
+  \item \textbf{Rôle \cmd{ro}} : TTL 1~h, maximum 24~h, avec les instructions SQL de l'énoncé et
+        une correction des instructions de révocation (section~\ref{sec:ecarts}).
+\end{itemize}
+
+\capture{p3-01-vault-pod}{Vault en cours d'exécution}
+\capture{p3-03-identifiants-dynamiques}{Identifiants dynamiques générés par Vault}
+\capture{p3-04-psql-lecture-seule}{Connexion avec un identifiant dynamique : lecture autorisée, écriture et suppression refusées}
+\capture{p3-05-vault-moteurs}{Moteurs de secrets \cmd{database} et \cmd{kubernetes} ; stockage en mémoire et TLS désactivé (mode dev)}
+
+\subsection{Authentification Kubernetes (bonus)}
+
+L'énoncé décrit à la fois des applications qui \og s'authentifient auprès de Vault via leur
+ServiceAccount\fg{} et des \og rôles Vault qui peuvent s'authentifier au cluster de manière
+temporaire\fg{}. Ce sont deux mécanismes distincts de Vault ; les deux sont mis en place.
+
+\begin{itemize}
+  \item \textbf{Méthode d'authentification Kubernetes.} Vault valide le jeton présenté auprès de
+        l'API (TokenReview), droit que le chart accorde à son ServiceAccount
+        (\cmd{system:auth-delegator}). Le rôle \cmd{todolist-app} n'accepte que le ServiceAccount
+        \cmd{todolist-app}, avec un jeton émis pour l'audience \cmd{vault}, et donne un token Vault
+        de 15 minutes qui ne peut que lire \cmd{database/creds/ro}. Les refus ont été vérifiés : un
+        jeton sans l'audience \cmd{vault} ou d'un autre ServiceAccount est rejeté, et le token
+        obtenu ne peut pas lire la définition du rôle.
+  \item \textbf{Moteur de secrets Kubernetes.} Vault délivre des jetons de 10 minutes pour un
+        ServiceAccount \cmd{todolist-reader}, en lecture seule sur \cmd{todolist}. Le seul droit
+        de Vault dans ce namespace est d'émettre des jetons pour ce ServiceAccount précis. Avec un
+        tel jeton, lister les pods de \cmd{todolist} fonctionne ; supprimer un pod ou lire
+        \cmd{db} est refusé.
+\end{itemize}
+
+\capture{p3-06-vault-auth-methods}{Méthode d'authentification Kubernetes activée}
+\capture{p3-07-auth-kubernetes-login}{Connexion avec le ServiceAccount \cmd{todolist-app} : token de 15 minutes, politique en lecture seule}
+\capture{p3-08-moteur-kubernetes}{Jeton d'accès au cluster de 10 minutes délivré par Vault}
+
+%=====================================================================
+\section{Phase 4 -- Ingress et HTTPS}
+
+cert-manager est installé avec ses CRD. Un Issuer \cmd{selfsigned} et un Certificate pour
+\cmd{app.localhost} produisent le Secret TLS \cmd{app-localhost-tls}. L'Ingress (IngressClass
+\cmd{nginx}) route \cmd{/api} vers le backend et \cmd{/} vers le frontend ; le frontend relaie
+lui-même \cmd{/health}, \cmd{/ready} et \cmd{/version} au backend.
+
+Deux adaptations à minikube sur macOS :
+\begin{itemize}
+  \item \textbf{Port 8443.} Le Service LoadBalancer d'ingress-nginx reçoit \cmd{127.0.0.1} grâce
+        à \cmd{minikube tunnel}, qui exige les droits administrateur pour un port inférieur à 1024.
+        Faute de ces droits sur la machine, le contrôleur écoute sur 8080/8443 :
+        l'application est sur \cmd{https://app.localhost:8443}. Conséquence : la redirection
+        automatique de HTTP vers HTTPS envoie vers le port 443 et perd le port.
+  \item \textbf{Pas d'attente Helm pour ingress-nginx.} Helm attendrait une IP externe pour le
+        LoadBalancer, qui n'arrive qu'avec le tunnel lancé : l'installation échouait par timeout,
+        et le job qui injecte la CA du webhook d'admission ne s'exécutait jamais, rendant tout
+        Ingress invalide.
+\end{itemize}
+
+Le projet ingress-nginx est archivé depuis mars 2026 (dernière version 1.15.1, sans correctif de
+sécurité depuis). Il est conservé parce que l'énoncé l'impose ; en production, on utiliserait
+Gateway API ou un contrôleur encore maintenu.
+
+\capture{p4-02-cert-manager-crd}{CRD installées par cert-manager}
+\capture{p4-05-certificate-describe}{Certificate auto-signé émis par cert-manager}
+\capture{p4-07-ingress-adresse}{Ingress avec son adresse}
+\capture{p4-08-routage-frontend}{\cmd{/} servi par le frontend en HTTPS}
+\capture{p4-09-routage-backend}{\cmd{/api} servi par le backend en HTTPS}
+\capture{p4-10-application-https}{Application servie en HTTPS sur app.localhost:8443}
+\capture{p4-11-certificat-autosigne}{Certificat auto-signé : émetteur et sujet identiques}
+
+\subsection{PKI Vault comme émetteur (bonus)}
+
+Le moteur \cmd{pki} de Vault génère une CA racine interne (la clé privée ne quitte jamais Vault)
+et un rôle qui ne signe que \cmd{app.localhost}, sans sous-domaine ni joker, pour 30 jours au plus.
+Un Issuer cert-manager \cmd{vault} pointe vers \cmd{pki/sign/app-localhost}.
+
+cert-manager s'authentifie auprès de Vault par la méthode Kubernetes, sans jeton stocké : il
+demande un jeton de courte durée pour le ServiceAccount \cmd{vault-issuer} (son seul droit dans le
+namespace), avec l'audience supplémentaire \cmd{vault} qu'attend le rôle Vault \cmd{cert-manager}.
+Un journal d'audit Vault, sur la sortie standard du pod, trace chaque émission.
+
+Le certificat auto-signé reste émis dans tous les cas ; une variable Terraform
+(\cmd{tls\_issuer}) choisit le certificat servi par l'Ingress. La valeur par défaut, et l'état
+final, est \cmd{vault}.
+
+\capture{p4-18-deux-issuers}{Les deux Issuers et les deux Certificates}
+\capture{p4-12-certificat-vault}{Certificat servi par l'Ingress, émis par la CA de Vault}
+\capture{p4-13-https-ca-vault}{HTTPS vérifié avec la CA de Vault, sans \cmd{-k}}
+\capture{p4-15-vault-pki-certs}{Certificats émis, listés dans Vault}
+\capture{p4-14-audit-vault}{Journal d'audit : signature par le rôle \cmd{cert-manager} pour le ServiceAccount \cmd{vault-issuer}}
+
+%=====================================================================
+\section{Phase 5 -- Collecte de logs (OpenSearch et Fluent Bit)}
+
+OpenSearch, OpenSearch Dashboards et Fluent Bit sont installés dans \cmd{logging} avec les
+fichiers de valeurs fournis, lus tels quels depuis \cmd{resources/} ; les surcharges sont dans
+Terraform, chacune justifiée. Fluent Bit tourne en DaemonSet sur les trois nœuds, filtre le
+namespace \cmd{todolist}, enrichit les logs des métadonnées Kubernetes, les parse et les envoie
+dans des index quotidiens \cmd{todolist-AAAA.MM.JJ}.
+
+Trois corrections ont été nécessaires (détails en section~\ref{sec:ecarts}) :
+\begin{itemize}
+  \item le ConfigMap des parseurs est créé à part, le chart actuel ignorant la clé
+        \cmd{extraConfigMaps} du fichier de valeurs ;
+  \item la regex \cmd{uvicorn\_access} est corrigée : sans cela, aucune ligne du backend n'était
+        parsée ;
+  \item OpenSearch n'installe pas de plugins au démarrage, le réseau de la machine empêchant leur
+        téléchargement.
+\end{itemize}
+
+\capture{p5-02-daemonset-fluent-bit}{Fluent Bit déployé sur les trois nœuds}
+\capture{p5-03-index-pattern}{Index pattern \cmd{todolist*} avec \cmd{@timestamp}}
+\capture{p5-04-discover}{Logs dans Discover, champs extraits (méthode, chemin, code)}
+\capture{p5-06-filtre-backend}{Filtrage sur les pods du backend}
+\capture{p5-07-filtre-frontend}{Filtrage sur les pods du frontend}
+
+%=====================================================================
+\section{CRD utilisées}
+
+\begin{longtable}{p{3.2cm} p{3.4cm} p{9.2cm}}
+\toprule
+Opérateur & CRD & Usage dans ce projet \\
+\midrule
+\endhead
+cert-manager & \cmd{Issuer} & Source des certificats, limitée au namespace : \cmd{selfsigned} et \cmd{vault} \\
+ & \cmd{ClusterIssuer} & Équivalent à l'échelle du cluster ; non utilisé (un seul namespace concerné) \\
+ & \cmd{Certificate} & Certificat voulu (nom DNS, durée, Issuer) ; cert-manager produit le Secret TLS \\
+ & \cmd{CertificateRequest} & Demande de signature créée automatiquement par cert-manager \\
+ & \cmd{Order}, \cmd{Challenge} & Protocole ACME (Let's Encrypt) ; non utilisés \\
+\midrule
+Prometheus Operator & \cmd{ServiceMonitor} & Décrit comment scraper le Service backend \\
+ & \cmd{PrometheusRule} & Règles d'alerte \cmd{backend.rules} \\
+ & \cmd{Prometheus}, \cmd{Alertmanager} & Instances créées par le chart ; l'opérateur en génère les StatefulSets \\
+ & \cmd{PodMonitor}, \cmd{Probe}\ldots & Non utilisées \\
+\midrule
+CockroachDB & \cmd{CrdbCluster} & Déclare le cluster : version, nombre de nœuds, stockage, TLS, SQL d'initialisation \\
+ & \cmd{CrdbNode} & Un par nœud CockroachDB, créé par l'opérateur à partir du \cmd{CrdbCluster} \\
+\bottomrule
+\end{longtable}
+
+%=====================================================================
+\section{Limites liées à minikube et à l'environnement}
+
+\begin{itemize}
+  \item \textbf{Trois nœuds sur une seule machine.} Imposés par l'anti-affinité de l'opérateur
+        CockroachDB, ils partagent la mémoire de Docker Desktop (24~Go, dont 5 par nœud) : la
+        tolérance aux pannes de CockroachDB est simulée, pas réelle.
+  \item \textbf{Stockage local.} Le provisionneur par défaut de minikube ne gère pas le
+        multi-nœud ; \cmd{local-path} (Rancher) crée le volume sur le nœud où le pod a été placé.
+        Un volume ne survit pas à la perte de son nœud ; c'est CockroachDB qui réplique les données.
+  \item \textbf{Labels de topologie.} minikube ne pose pas \cmd{topology.kubernetes.io/region}
+        ni \cmd{zone}, indispensables à l'opérateur CockroachDB ; \cmd{make up} les ajoute (une
+        zone par nœud).
+  \item \textbf{Composants du control plane} exposés sur \cmd{127.0.0.1} : non supervisés.
+  \item \textbf{LoadBalancer} via \cmd{minikube tunnel}, sans droits administrateur : port 8443.
+  \item \textbf{Table conntrack partagée.} Les nœuds sont des conteneurs de la même VM ; sous
+        trafic soutenu, l'alerte \cmd{NodeHighNumberConntrackEntriesUsed} se déclenche.
+  \item \textbf{Vault en mode dev} : stockage en mémoire, TLS désactivé, token root fixe. En
+        production : stockage persistant (Raft), TLS, token root révoqué après l'initialisation.
+  \item \textbf{Réseau de la machine.} Le trafic TLS sortant est inspecté (Cloudflare Gateway) et
+        les téléchargements d'images sont lents (jusqu'à 6 minutes pour l'image CockroachDB sur un
+        nœud).
+\end{itemize}
+
+%=====================================================================
+\section{Écarts avec l'énoncé et corrections}
+\label{sec:ecarts}
+
+\begin{longtable}{p{4.3cm} p{11.5cm}}
+\toprule
+Point de l'énoncé & Constat et choix \\
+\midrule
+\endhead
+Révocation du rôle \cmd{ro} & \cmd{DROP ROLE} échoue (SQLSTATE 2BP01) : le privilège par défaut accordé à la création (\cmd{ALTER DEFAULT PRIVILEGES \ldots GRANT}) n'est jamais retiré, et chaque identifiant expiré resterait en base. Ajout de \cmd{ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM "\{\{name\}\}"} ; PostgreSQL échouerait de la même façon. \\
+Test \cmd{alpine/psql} & \cmd{--env="<password-vault>"} ne transmet pas le mot de passe : il faut \cmd{--env="PGPASSWORD=\ldots"}. \\
+Alerte \cmd{HighErrorRate} & La description applique \cmd{humanizePercentage} à une valeur déjà multipliée par 100 (15~\% s'affichait \og 1500\%\%\fg{}) : remplacé par \cmd{humanize}. \\
+Fichier Fluent Bit & Référencé comme \cmd{kubernetes/logging/values-fluentbit.yaml}, il est dans \cmd{resources/}. \\
+\cmd{extraConfigMaps} & Clé ignorée par le chart Fluent Bit actuel : le ConfigMap des parseurs est créé par Terraform, avec le contenu du fichier de valeurs. \\
+Parseur \cmd{uvicorn\_access} & La regex exige un horodatage en tête de ligne, qu'uvicorn n'écrit pas : aucune ligne du backend n'était parsée. L'horodatage devient optionnel ; Terraform échoue si la regex d'origine change, et redémarre Fluent Bit quand les parseurs changent. \\
+Plugins OpenSearch & Leur téléchargement échoue (CA d'inspection TLS inconnue de Java) et OpenSearch redémarre en boucle : installation désactivée, ces plugins ne servant pas à la collecte. \\
+\cmd{sudo -E minikube tunnel} & Pas de droits administrateur : contrôleur sur 8080/8443. \\
+URL \cmd{https://app.local} & Le reste de l'énoncé utilise \cmd{app.localhost}, retenu. \\
+\og Supprimer le deployment backend\fg{} & Ramené à 0 réplica : réversible, et \cmd{terraform apply} corrige la dérive. \\
+PVC de la base & Généré par l'opérateur à partir du \cmd{volumeClaimTemplate}. \\
+\bottomrule
+\end{longtable}
+
+%=====================================================================
+\section{Reproduire le déploiement}
+
+Prérequis : Docker Desktop avec au moins 20~Go de mémoire, minikube, Terraform~$\geq$~1.10,
+sops et age, et la clé age de l'environnement dans
+\cmd{\textasciitilde/.config/sops/age/exam-<env>.agekey}. Depuis la racine du dépôt :
+
+\begin{lstlisting}
+make up ENV=prod            # cluster de 3 noeuds, stockage, labels, metrics-server
+make images                 # images taguees par commit
+make load ENV=prod          # refuse une image construite hors commit
+make deploy ENV=prod        # 5 couches dans l'ordre, plans relus, puis init-db
+minikube tunnel -p exam-prod   # puis https://app.localhost:8443
+\end{lstlisting}
+
+\cmd{make deploy} attend entre les couches ce que chacune exige du cluster (CRD de l'opérateur
+CockroachDB établies, base initialisée et Vault prêt, contrôleur Ingress disponible), puis crée la
+table \cmd{items}. Les mêmes commandes sans \cmd{ENV=prod} visent la dev. Chaque couche a été
+appliquée et vérifiée sur \cmd{exam-dev} ; l'enchaînement complet de \cmd{make deploy} depuis un
+cluster vide n'a pas été rejoué de bout en bout.
+
+Accès utiles : \cmd{source scripts/use-env.sh <env>} positionne \cmd{KUBECONFIG},
+\cmd{SOPS\_AGE\_KEY\_FILE} et \cmd{VAULT\_ADDR} ; \cmd{scripts/k <env> \ldots} lance kubectl sur
+le bon cluster quel que soit l'état du terminal.
+
+%=====================================================================
+\section{Conclusion}
+
+L'ensemble de l'énoncé est réalisé, bonus compris, et décrit par du code versionné : un seul
+\cmd{make deploy} reconstruit un environnement complet. Les écarts avec l'énoncé corrigent des
+défauts constatés en le déroulant (révocation Vault, parseur uvicorn, affichage d'une alerte) ou
+s'adaptent aux contraintes de la machine (droits, réseau), et sont chacun documentés dans le code
+et dans ce rapport.
+
+\end{document}

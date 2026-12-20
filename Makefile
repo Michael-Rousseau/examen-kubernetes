@@ -54,7 +54,8 @@ export TF_VAR_image_tag := $(TAG)
 
 DURATION ?= 600
 
-.PHONY: help up stop delete status images load tf-init tf-validate deploy apply init-db traffic
+.PHONY: help up stop delete status images load tf-init tf-validate deploy apply init-db traffic \
+	wait-1-platform wait-2-app wait-3-database wait-4-vault wait-5-tls
 
 help:
 	@echo "Environnement : ENV=dev (défaut) ou ENV=prod   ->  cluster $(PROFILE)"
@@ -143,12 +144,36 @@ tf-validate:
 			&& terraform -chdir=$(TF_ENV_DIR)/$$layer validate || exit 1; \
 	done
 
+# Déploiement complet depuis un cluster neuf, puis création de la table items.
 deploy: tf-init
 	@for layer in $(LAYERS); do \
 		echo "== $(ENV)/$$layer"; \
+		$(MAKE) --no-print-directory wait-$$layer || exit 1; \
 		wrap=""; [ "$$layer" = "$(VAULT_LAYER)" ] && wrap="$(WITH_VAULT)"; \
 		env $$wrap terraform -chdir=$(TF_ENV_DIR)/$$layer apply $(TF_APPLY_FLAGS) || exit 1; \
 	done
+	$(MAKE) --no-print-directory init-db
+
+# Ce que chaque couche exige du cluster avant d'être appliquée. Sur un cluster
+# neuf, les couches s'enchaînent plus vite que les opérateurs ne démarrent.
+wait-1-platform wait-2-app:
+	@true
+
+# L'opérateur CockroachDB crée ses CRD à son démarrage, après que Helm a rendu la main.
+wait-3-database:
+	$(KUBECTL) wait --for=condition=Established --timeout=300s \
+		crd/crdbclusters.crdb.cockroachlabs.com crd/crdbnodes.crdb.cockroachlabs.com
+
+# Vault vérifie sa connexion à la base avec vault_admin, créé par le SQL
+# d'initialisation de l'opérateur, et vault-0 doit répondre au port-forward.
+wait-4-vault:
+	$(KUBECTL) -n db wait --for=condition=PostInitSQLApplied --timeout=1200s crdbcluster/cockroachdb
+	$(KUBECTL) -n vault wait --for=condition=Ready --timeout=600s pod/vault-0
+
+# Le webhook d'admission d'ingress-nginx valide l'Ingress : Helm n'attend pas
+# ce chart (voir modules/platform), on attend donc le contrôleur ici.
+wait-5-tls:
+	$(KUBECTL) -n ingress-nginx wait --for=condition=Available --timeout=600s deploy/ingress-nginx-controller
 
 apply:
 	@test -n "$(LAYER)" || { echo "LAYER requis, par exemple : make apply LAYER=2-app"; exit 1; }
