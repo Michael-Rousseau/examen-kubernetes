@@ -1,0 +1,7 @@
+# Une clé age par environnement : la clé de dev ne déchiffre pas les secrets de
+# prod. Clés privées hors du dépôt : ~/.config/sops/age/exam-<env>.agekey.
+creation_rules:
+  - path_regex: terraform/envs/dev/secrets/.*\.enc\.yaml$
+    age: age1pq8jglqssjhltcsyr5c6fsx5xnxym99rht0c3e4wxw6cfgapadkqatptc2
+  - path_regex: terraform/envs/prod/secrets/.*\.enc\.yaml$
+    age: age10wp26rhegmlxwf0yyum6ftuckef2xp7pmteldq7zrgfjx6e62sxq5uw2xm

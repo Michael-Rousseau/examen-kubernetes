@@ -12,6 +12,16 @@ PROFILE := exam-$(ENV)
 # minikube écrit son contexte dans ce fichier au lieu de ~/.kube/config :
 # aucune commande lancée d'ici ne peut viser un autre cluster.
 export KUBECONFIG := $(HOME)/.kube/exam-$(ENV).yaml
+# Clé age de l'environnement : celle de dev ne déchiffre pas les secrets de prod.
+export SOPS_AGE_KEY_FILE := $(HOME)/.config/sops/age/exam-$(ENV).agekey
+# Les 8 dossiers Terraform partagent les mêmes providers : un seul téléchargement.
+export TF_PLUGIN_CACHE_DIR := $(HOME)/.terraform.d/plugin-cache
+
+TF_ENV_DIR := terraform/envs/$(ENV)
+# Ordre imposé : les CRD et Vault doivent exister avant les couches qui s'en servent.
+LAYERS := 1-platform 2-app 3-vault 4-tls
+# La prod exige de relire le plan avant chaque apply.
+TF_APPLY_FLAGS := $(if $(filter dev,$(ENV)),-auto-approve)
 
 # Réglages identiques en dev et en prod : ce qui marche en dev marche en prod.
 K8S_VERSION := v1.37.0
@@ -35,7 +45,7 @@ FRONTEND_IMAGE := exam-kubernetes-frontend
 APP_CHANGES := $(shell git status --porcelain -- backend frontend)
 TAG := $(shell git log -1 --format=%h -- backend frontend)$(if $(APP_CHANGES),-dirty)
 
-.PHONY: help up stop delete status images load
+.PHONY: help up stop delete status images load tf-init tf-validate deploy
 
 help:
 	@echo "Environnement : ENV=dev (défaut) ou ENV=prod   ->  cluster $(PROFILE)"
@@ -45,6 +55,9 @@ help:
 	@echo "  make status   état du cluster, nœuds, images chargées"
 	@echo "  make images   build backend + frontend, tag $(TAG)"
 	@echo "  make load     charge les images $(TAG) dans le cluster"
+	@echo "  make tf-init      terraform init des couches ($(LAYERS))"
+	@echo "  make tf-validate  validation Terraform, sans cluster"
+	@echo "  make deploy       applique les couches dans l'ordre (prod : plan relu)"
 
 up:
 	minikube start -p $(PROFILE) \
@@ -98,3 +111,25 @@ load:
 		|| { echo "Images $(TAG) absentes : lancer make images"; exit 1; }
 	minikube -p $(PROFILE) image load $(BACKEND_IMAGE):$(TAG)
 	minikube -p $(PROFILE) image load $(FRONTEND_IMAGE):$(TAG)
+
+tf-init:
+	@mkdir -p $(TF_PLUGIN_CACHE_DIR)
+	@for layer in $(LAYERS); do \
+		echo "== $(ENV)/$$layer"; \
+		terraform -chdir=$(TF_ENV_DIR)/$$layer init -input=false || exit 1; \
+	done
+
+# Sans backend : vérifie le code même quand le cluster est arrêté.
+tf-validate:
+	@mkdir -p $(TF_PLUGIN_CACHE_DIR)
+	@for layer in $(LAYERS); do \
+		echo "== $(ENV)/$$layer"; \
+		terraform -chdir=$(TF_ENV_DIR)/$$layer init -backend=false -input=false >/dev/null \
+			&& terraform -chdir=$(TF_ENV_DIR)/$$layer validate || exit 1; \
+	done
+
+deploy: tf-init
+	@for layer in $(LAYERS); do \
+		echo "== $(ENV)/$$layer"; \
+		terraform -chdir=$(TF_ENV_DIR)/$$layer apply $(TF_APPLY_FLAGS) || exit 1; \
+	done

@@ -1,0 +1,39 @@
+terraform {
+  required_version = ">= 1.10"
+
+  # L'état vit dans le cluster qu'il décrit : supprimer le cluster supprime l'état,
+  # et rien (secrets déchiffrés compris) n'est écrit sur le disque ni dans git.
+  backend "kubernetes" {
+    config_path    = "~/.kube/exam-prod.yaml"
+    config_context = "exam-prod"
+    namespace      = "kube-system"
+    secret_suffix  = "1-platform"
+  }
+
+  required_providers {
+    helm       = { source = "hashicorp/helm", version = "~> 3.3" }
+    kubernetes = { source = "hashicorp/kubernetes", version = "~> 3.6" }
+  }
+}
+
+locals {
+  kubeconfig = pathexpand("~/.kube/exam-prod.yaml")
+  context    = "exam-prod"
+}
+
+provider "kubernetes" {
+  config_path    = local.kubeconfig
+  config_context = local.context
+}
+
+provider "helm" {
+  kubernetes = {
+    config_path    = local.kubeconfig
+    config_context = local.context
+  }
+}
+
+module "platform" {
+  source      = "../../../modules/platform"
+  environment = "prod"
+}
