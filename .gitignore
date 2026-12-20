@@ -40,3 +40,13 @@ Thumbs.db
 # Kubernetes manifests (générés par les élèves)
 kubernetes/
 
+
+# Terraform : le state contient les secrets déchiffrés par SOPS
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+
+# Secrets : seuls les fichiers *.enc.yaml chiffrés sont commités
+*.agekey
+*.dec.yaml

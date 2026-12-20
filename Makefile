@@ -1,0 +1,76 @@
+# Deux environnements isolés, chacun avec son cluster minikube et son kubeconfig.
+# Impossible de séparer dev et prod par namespace : l'énoncé impose les
+# namespaces "todolist" et "db", et le backend crée ses pods de test dans
+# "todolist" en dur.
+
+ENV ?= dev
+ifeq ($(filter $(ENV),dev prod),)
+$(error ENV doit valoir dev ou prod (reçu : "$(ENV)"))
+endif
+
+PROFILE := exam-$(ENV)
+# minikube écrit son contexte dans ce fichier au lieu de ~/.kube/config :
+# aucune commande lancée d'ici ne peut viser un autre cluster.
+export KUBECONFIG := $(HOME)/.kube/exam-$(ENV).yaml
+
+# Réglages identiques en dev et en prod : ce qui marche en dev marche en prod.
+K8S_VERSION := v1.37.0
+# resources/values-fluentbit.yaml lit /var/lib/docker/containers.
+CONTAINER_RUNTIME := docker
+CPUS := 6
+MEMORY := 12g
+
+KUBECTL := minikube -p $(PROFILE) kubectl -- --context $(PROFILE)
+
+BACKEND_IMAGE := exam-kubernetes-backend
+FRONTEND_IMAGE := exam-kubernetes-frontend
+# Tag = commit du code applicatif, jamais "latest" : avec "latest", Kubernetes
+# force imagePullPolicy=Always et cherche l'image sur Docker Hub au lieu de
+# prendre celle chargée dans minikube.
+APP_CHANGES := $(shell git status --porcelain -- backend frontend)
+TAG := $(shell git rev-parse --short HEAD)$(if $(APP_CHANGES),-dirty)
+
+.PHONY: help up stop delete status images load
+
+help:
+	@echo "Environnement : ENV=dev (défaut) ou ENV=prod   ->  cluster $(PROFILE)"
+	@echo "  make up       crée ou démarre le cluster"
+	@echo "  make stop     arrête le cluster (libère la RAM)"
+	@echo "  make delete   supprime le cluster (prod : CONFIRM=exam-prod)"
+	@echo "  make status   état du cluster, nœuds, images chargées"
+	@echo "  make images   build backend + frontend, tag $(TAG)"
+	@echo "  make load     charge les images $(TAG) dans le cluster"
+
+up:
+	minikube start -p $(PROFILE) \
+		--driver=docker \
+		--container-runtime=$(CONTAINER_RUNTIME) \
+		--kubernetes-version=$(K8S_VERSION) \
+		--cpus=$(CPUS) --memory=$(MEMORY)
+
+stop:
+	minikube stop -p $(PROFILE)
+
+delete:
+	@if [ "$(ENV)" = prod ] && [ "$(CONFIRM)" != exam-prod ]; then \
+		echo "Suppression de exam-prod refusée : relancer avec CONFIRM=exam-prod"; exit 1; \
+	fi
+	minikube delete -p $(PROFILE)
+
+status:
+	minikube -p $(PROFILE) status
+	$(KUBECTL) get nodes -o wide
+	@minikube -p $(PROFILE) image ls | grep exam-kubernetes || echo "(aucune image exam-kubernetes chargée)"
+
+images:
+	docker build -t $(BACKEND_IMAGE):$(TAG) ./backend
+	docker build -t $(FRONTEND_IMAGE):$(TAG) --build-arg VITE_API_BASE_URL="" ./frontend
+
+# La prod ne reçoit que des images construites depuis un commit : une image
+# "-dirty" n'est pas reproductible.
+load:
+	@case "$(ENV):$(TAG)" in prod:*-dirty) \
+		echo "Refusé : backend/ ou frontend/ ont des modifications non commitées (tag $(TAG))"; exit 1;; \
+	esac
+	minikube -p $(PROFILE) image load $(BACKEND_IMAGE):$(TAG)
+	minikube -p $(PROFILE) image load $(FRONTEND_IMAGE):$(TAG)
