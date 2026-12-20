@@ -48,4 +48,5 @@ module "platform" {
   cert_manager_namespace = module.settings.cert_manager_namespace
   cert_manager_release   = module.settings.cert_manager_release
   ingress_class          = module.settings.ingress_class
+  logging_namespace      = module.settings.logging_namespace
 }

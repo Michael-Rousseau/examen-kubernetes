@@ -90,3 +90,7 @@ output "cert_manager_release" {
 output "vault_issuer_service_account" {
   value = "vault-issuer"
 }
+
+output "logging_namespace" {
+  value = "logging"
+}

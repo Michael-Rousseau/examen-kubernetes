@@ -47,3 +47,8 @@ variable "ingress_class" {
   description = "Nom de l'IngressClass créée par le contrôleur."
   type        = string
 }
+
+variable "logging_namespace" {
+  description = "Namespace d'OpenSearch, OpenSearch Dashboards et Fluent Bit."
+  type        = string
+}
