@@ -17,8 +17,13 @@ export KUBECONFIG := $(HOME)/.kube/exam-$(ENV).yaml
 K8S_VERSION := v1.37.0
 # resources/values-fluentbit.yaml lit /var/lib/docker/containers.
 CONTAINER_RUNTIME := docker
-CPUS := 6
-MEMORY := 12g
+# L'opérateur CockroachDB impose une anti-affinité stricte : un pod CockroachDB
+# par nœud Kubernetes. 3 nœuds pour un cluster CockroachDB de 3 nœuds.
+NODES := 3
+# Par nœud : 3 × 5g = 15g, Docker Desktop doit disposer d'au moins 20 Go.
+CPUS := 3
+MEMORY := 5g
+REGION := minikube
 
 KUBECTL := minikube -p $(PROFILE) kubectl -- --context $(PROFILE)
 
@@ -28,7 +33,7 @@ FRONTEND_IMAGE := exam-kubernetes-frontend
 # force imagePullPolicy=Always et cherche l'image sur Docker Hub au lieu de
 # prendre celle chargée dans minikube.
 APP_CHANGES := $(shell git status --porcelain -- backend frontend)
-TAG := $(shell git rev-parse --short HEAD)$(if $(APP_CHANGES),-dirty)
+TAG := $(shell git log -1 --format=%h -- backend frontend)$(if $(APP_CHANGES),-dirty)
 
 .PHONY: help up stop delete status images load
 
@@ -46,7 +51,22 @@ up:
 		--driver=docker \
 		--container-runtime=$(CONTAINER_RUNTIME) \
 		--kubernetes-version=$(K8S_VERSION) \
-		--cpus=$(CPUS) --memory=$(MEMORY)
+		--nodes=$(NODES) --cpus=$(CPUS) --memory=$(MEMORY)
+	@# Le provisioner hostpath par défaut ne gère pas le multi-nœud (minikube #12360).
+	@# local-path (WaitForFirstConsumer) crée le volume sur le nœud où le pod a été
+	@# planifié, ce que l'anti-affinité de CockroachDB exige.
+	minikube -p $(PROFILE) addons disable storage-provisioner
+	minikube -p $(PROFILE) addons disable default-storageclass
+	minikube -p $(PROFILE) addons enable storage-provisioner-rancher
+	$(KUBECTL) patch storageclass local-path \
+		-p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+	@# L'init container CockroachDB lit région et zone sur le nœud, labels que
+	@# minikube ne pose pas. Une zone par nœud : CockroachDB répartit ses répliques
+	@# entre zones.
+	$(KUBECTL) label nodes --all topology.kubernetes.io/region=$(REGION) --overwrite
+	for node in $$($(KUBECTL) get nodes -o name); do \
+		$(KUBECTL) label $$node topology.kubernetes.io/zone=$${node#node/} --overwrite; \
+	done
 
 stop:
 	minikube stop -p $(PROFILE)
@@ -59,7 +79,8 @@ delete:
 
 status:
 	minikube -p $(PROFILE) status
-	$(KUBECTL) get nodes -o wide
+	$(KUBECTL) get nodes -L topology.kubernetes.io/region,topology.kubernetes.io/zone
+	$(KUBECTL) get storageclass
 	@minikube -p $(PROFILE) image ls | grep exam-kubernetes || echo "(aucune image exam-kubernetes chargée)"
 
 images:
@@ -72,5 +93,8 @@ load:
 	@case "$(ENV):$(TAG)" in prod:*-dirty) \
 		echo "Refusé : backend/ ou frontend/ ont des modifications non commitées (tag $(TAG))"; exit 1;; \
 	esac
+	@# minikube image load sort en succès même si l'image n'existe pas.
+	@docker image inspect $(BACKEND_IMAGE):$(TAG) $(FRONTEND_IMAGE):$(TAG) >/dev/null \
+		|| { echo "Images $(TAG) absentes : lancer make images"; exit 1; }
 	minikube -p $(PROFILE) image load $(BACKEND_IMAGE):$(TAG)
 	minikube -p $(PROFILE) image load $(FRONTEND_IMAGE):$(TAG)
