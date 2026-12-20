@@ -22,3 +22,13 @@ variable "monitoring_namespace" {
   description = "Namespace de Prometheus, Alertmanager et Grafana."
   type        = string
 }
+
+variable "vault_namespace" {
+  description = "Namespace de Vault."
+  type        = string
+}
+
+variable "vault_release" {
+  description = "Nom de la release Vault (service et ServiceAccount du même nom)."
+  type        = string
+}

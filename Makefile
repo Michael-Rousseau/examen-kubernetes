@@ -23,6 +23,10 @@ TF_ENV_DIR := terraform/envs/$(ENV)
 LAYERS := 1-platform 2-app 3-database 4-vault 5-tls
 # La prod exige de relire le plan avant chaque apply.
 TF_APPLY_FLAGS := $(if $(filter dev,$(ENV)),-auto-approve)
+# La couche 4-vault parle à Vault : port-forward le temps de la commande. Le
+# token "root" est celui du mode dev imposé par l'énoncé.
+VAULT_LAYER := 4-vault
+WITH_VAULT := VAULT_TOKEN=root scripts/with-vault.sh $(ENV)
 
 # Réglages identiques en dev et en prod : ce qui marche en dev marche en prod.
 K8S_VERSION := v1.37.0
@@ -142,13 +146,14 @@ tf-validate:
 deploy: tf-init
 	@for layer in $(LAYERS); do \
 		echo "== $(ENV)/$$layer"; \
-		terraform -chdir=$(TF_ENV_DIR)/$$layer apply $(TF_APPLY_FLAGS) || exit 1; \
+		wrap=""; [ "$$layer" = "$(VAULT_LAYER)" ] && wrap="$(WITH_VAULT)"; \
+		env $$wrap terraform -chdir=$(TF_ENV_DIR)/$$layer apply $(TF_APPLY_FLAGS) || exit 1; \
 	done
 
 apply:
 	@test -n "$(LAYER)" || { echo "LAYER requis, par exemple : make apply LAYER=2-app"; exit 1; }
 	terraform -chdir=$(TF_ENV_DIR)/$(LAYER) init -input=false >/dev/null
-	terraform -chdir=$(TF_ENV_DIR)/$(LAYER) apply $(TF_APPLY_FLAGS)
+	$(if $(filter $(VAULT_LAYER),$(LAYER)),$(WITH_VAULT)) terraform -chdir=$(TF_ENV_DIR)/$(LAYER) apply $(TF_APPLY_FLAGS)
 
 # Étape 9 de l'énoncé : init_db.py n'est pas dans l'image, on le copie dans un
 # pod backend qui a déjà les variables DB_* et PGSSLMODE.

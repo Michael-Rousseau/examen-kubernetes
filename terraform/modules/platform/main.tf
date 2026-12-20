@@ -33,3 +33,24 @@ resource "helm_release" "kube_prometheus_stack" {
     kubeEtcd              = { enabled = false }
   })]
 }
+
+resource "helm_release" "vault" {
+  name             = var.vault_release
+  namespace        = var.vault_namespace
+  create_namespace = true
+  repository       = "https://helm.releases.hashicorp.com"
+  chart            = "vault"
+  version          = "0.35.0"
+
+  values = [yamlencode({
+    server = {
+      # Mode dev imposé par l'énoncé : Vault démarre initialisé et descellé, avec
+      # le token root "root" et un stockage en mémoire. Un redémarrage du pod
+      # efface toute la configuration ; `make apply LAYER=4-vault` la recrée.
+      dev = { enabled = true }
+    }
+    # Aucun pod ne se fait injecter de sidecar Vault.
+    injector = { enabled = false }
+    ui       = { enabled = true }
+  })]
+}

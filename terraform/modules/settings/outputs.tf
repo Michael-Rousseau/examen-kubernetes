@@ -55,3 +55,16 @@ output "prometheus_release" {
 output "monitoring_namespace" {
   value = "monitoring"
 }
+
+# Release Vault : le chart crée le service "vault" et le ServiceAccount "vault".
+output "vault_namespace" {
+  value = "vault"
+}
+
+output "vault_release" {
+  value = "vault"
+}
+
+output "app_service_account" {
+  value = "todolist-app"
+}

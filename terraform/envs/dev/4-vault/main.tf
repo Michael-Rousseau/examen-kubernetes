@@ -25,14 +25,31 @@ provider "kubernetes" {
   config_context = local.context
 }
 
-# Joint via le port-forward ouvert par `make deploy`. Port distinct de la prod
-# (8201) pour qu'un port-forward oublié ne puisse pas viser l'autre environnement.
-# Le token vient de VAULT_TOKEN.
+# Joint via le port-forward ouvert par scripts/with-vault.sh (make apply
+# LAYER=4-vault). Port distinct de la prod (8201) : un port-forward oublié ne
+# peut pas viser l'autre environnement. Le token vient de VAULT_TOKEN.
 provider "vault" {
   address = "http://127.0.0.1:8200"
 }
 
+data "sops_file" "database" {
+  source_file = "${path.module}/../secrets/database.enc.yaml"
+}
+
+module "settings" {
+  source = "../../../modules/settings"
+}
+
 module "vault" {
-  source      = "../../../modules/vault"
-  environment = "dev"
+  source                = "../../../modules/vault"
+  environment           = "dev"
+  vault_namespace       = module.settings.vault_namespace
+  vault_service_account = module.settings.vault_release
+  app_namespace         = module.settings.app_namespace
+  app_service_account   = module.settings.app_service_account
+  database_host         = module.settings.database_host
+  database_port         = module.settings.database_port
+  database_name         = module.settings.database_name
+  vault_admin_user      = module.settings.vault_admin_database_user
+  vault_admin_password  = data.sops_file.database.data["vault_admin_password"]
 }
