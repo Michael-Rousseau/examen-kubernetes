@@ -48,13 +48,14 @@ module "settings" {
 }
 
 module "app" {
-  source            = "../../../modules/app"
-  environment       = "dev"
-  namespace         = module.settings.app_namespace
-  image_tag         = var.image_tag
-  database_host     = module.settings.database_host
-  database_port     = module.settings.database_port
-  database_name     = module.settings.database_name
-  database_user     = module.settings.app_database_user
-  database_password = data.sops_file.database.data["app_password"]
+  source             = "../../../modules/app"
+  environment        = "dev"
+  namespace          = module.settings.app_namespace
+  image_tag          = var.image_tag
+  database_host      = module.settings.database_host
+  database_port      = module.settings.database_port
+  database_name      = module.settings.database_name
+  database_user      = module.settings.app_database_user
+  database_password  = data.sops_file.database.data["app_password"]
+  prometheus_release = module.settings.prometheus_release
 }

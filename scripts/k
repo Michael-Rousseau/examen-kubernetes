@@ -1,0 +1,13 @@
+#!/bin/sh
+# Usage : scripts/k dev|prod <arguments kubectl>
+# kubectl limité aux clusters d'examen, quel que soit l'état du terminal :
+# l'environnement est obligatoire et ~/.kube/config n'est jamais lu.
+set -eu
+
+case "${1:-}" in
+  dev|prod) env=$1; shift ;;
+  *) echo "usage : scripts/k dev|prod <arguments kubectl>" >&2; exit 2 ;;
+esac
+
+# minikube fournit un kubectl de la version du cluster (celui du PATH est trop ancien).
+KUBECONFIG="$HOME/.kube/exam-$env.yaml" exec minikube -p "exam-$env" kubectl -- --context "exam-$env" "$@"

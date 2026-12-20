@@ -43,3 +43,8 @@ variable "database_password" {
   type        = string
   sensitive   = true
 }
+
+variable "prometheus_release" {
+  description = "Release kube-prometheus-stack : Prometheus ne retient que les ressources labellisées release=<release>."
+  type        = string
+}

@@ -48,7 +48,9 @@ TAG := $(shell git log -1 --format=%h -- backend frontend)$(if $(APP_CHANGES),-d
 # Terraform déploie le tag construit et chargé par ce Makefile, jamais un autre.
 export TF_VAR_image_tag := $(TAG)
 
-.PHONY: help up stop delete status images load tf-init tf-validate deploy apply init-db
+DURATION ?= 600
+
+.PHONY: help up stop delete status images load tf-init tf-validate deploy apply init-db traffic
 
 help:
 	@echo "Environnement : ENV=dev (défaut) ou ENV=prod   ->  cluster $(PROFILE)"
@@ -63,6 +65,7 @@ help:
 	@echo "  make deploy       applique les couches dans l'ordre (prod : plan relu)"
 	@echo "  make apply LAYER=2-app   applique une seule couche"
 	@echo "  make init-db      crée la table items (resources/init_db.py)"
+	@echo "  make traffic      trafic varié pendant DURATION s (défaut $(DURATION))"
 
 up:
 	minikube start -p $(PROFILE) \
@@ -85,6 +88,9 @@ up:
 	for node in $$($(KUBECTL) get nodes -o name); do \
 		$(KUBECTL) label $$node topology.kubernetes.io/zone=$${node#node/} --overwrite; \
 	done
+	@# kubectl top et les colonnes CPU/MEM de k9s : consommation réelle face aux
+	@# requests/limits.
+	minikube -p $(PROFILE) addons enable metrics-server
 
 stop:
 	minikube stop -p $(PROFILE)
@@ -150,3 +156,9 @@ init-db:
 	@pod=$$($(KUBECTL) -n todolist get pod -l app=backend -o jsonpath='{.items[0].metadata.name}') \
 		&& $(KUBECTL) cp resources/init_db.py todolist/$$pod:/tmp/init_db.py \
 		&& $(KUBECTL) -n todolist exec $$pod -- python3 /tmp/init_db.py
+
+# Lancé depuis le cluster avec l'image du backend, déjà présente sur les nœuds.
+traffic:
+	$(KUBECTL) -n todolist run traffic-$$(date +%s) --rm -i --restart=Never \
+		--image=exam-kubernetes-backend:$(TAG) --image-pull-policy=IfNotPresent \
+		--env=DURATION=$(DURATION) --command -- python - < scripts/traffic.py

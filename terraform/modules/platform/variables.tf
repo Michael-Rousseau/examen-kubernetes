@@ -12,3 +12,13 @@ variable "cockroachdb_region" {
   description = "Région CockroachDB, égale au label topology.kubernetes.io/region des nœuds."
   type        = string
 }
+
+variable "prometheus_release" {
+  description = "Nom de la release kube-prometheus-stack."
+  type        = string
+}
+
+variable "monitoring_namespace" {
+  description = "Namespace de Prometheus, Alertmanager et Grafana."
+  type        = string
+}

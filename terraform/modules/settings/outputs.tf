@@ -44,3 +44,14 @@ output "vault_admin_database_user" {
 output "cockroachdb_region" {
   value = "minikube"
 }
+
+# Release kube-prometheus-stack. L'énoncé lit le mot de passe Grafana dans le
+# Secret "<release>-grafana", et Prometheus ne retient que les ServiceMonitor et
+# PrometheusRule portant le label release=<release>.
+output "prometheus_release" {
+  value = "prometheus"
+}
+
+output "monitoring_namespace" {
+  value = "monitoring"
+}

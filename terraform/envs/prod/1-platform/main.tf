@@ -38,7 +38,9 @@ module "settings" {
 }
 
 module "platform" {
-  source             = "../../../modules/platform"
-  environment        = "prod"
-  cockroachdb_region = module.settings.cockroachdb_region
+  source               = "../../../modules/platform"
+  environment          = "prod"
+  cockroachdb_region   = module.settings.cockroachdb_region
+  prometheus_release   = module.settings.prometheus_release
+  monitoring_namespace = module.settings.monitoring_namespace
 }
